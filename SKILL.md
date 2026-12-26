@@ -1,7 +1,6 @@
 ---
 name: ai-character-designer
-description: "This skill should be used when a user wants to design, build, or generate a consistent, non-generic AI character (persona / virtual talent / 虚拟艺人 / 角色设定) and needs detailed bilingual Chinese-English prompts in gpt-image-2 (OpenAI) format. It implements 麦橘 MERJIC's 骨皮形神 16 型 methodology plus facial-aesthetics theory, and outputs bilingual prompts (中文三视图 + English three views). It also ships a 220-entry face library (F001–F120 / M001–M100, nine fixed fields + millimeter-precise identifying anchors, zero-duplicate anti-撞脸) as preset face values, a 3:4 定妆肖像 spec (neutral gray #808080 studio backdrop, positive-phrasing discipline, Seedance 2.5 face-lock 3-step), and a multi-member group casting mode (两层锁定法 fixed-makeup-master + variable-identity layers, 四项差异化 anti-clone rules, 16-block prompt skeleton, theme-color system, 3-gate confirmation flow, girlgroup-casting distilled). It also distinguishes two opposite style routes: 真实感/生活感 (realism, retaining pores/asymmetry/noise) vs 精致/完美写真 (refined, polished flawless studio look). If an API is configured (OPENAI_API_KEY), it can directly generate portrait, full-body, and three-view images. The skill ALWAYS interviews the user first (性别/年龄/国籍/身份职业/时代服装 → 风格路线 → 骨皮形神四问 → 16型定位 → 面部结构), shows the full prompts for confirmation, and only auto-generates when the user has no idea. Trigger on requests like 设计一个不撞脸的 AI 角色, 生成角色三视图提示词, AI 人像提示词, 捏脸/角色设定/虚拟艺人, 真实感人像/更真实, 精致写真/完美写真, 脸型库选型/220 脸型库/识别锚点/防撞脸, 3:4 定妆肖像/定妆图, 女团/男团/多人选角/团体面部资产/组合出道, 出图后验收/跨镜头一致性/角色漂移/换装探索, or any mention of 骨皮形神 / 麦橘 / gpt-image prompts."
-agent_created: true
+description: 设计虚拟艺人或原创角色，建立骨相、皮相、形体与神态一致的角色卡，输出肖像、全身及三视图中英双语提示词。用于角色设定、形象调整、同一角色的系列造型与参考图锁脸。仅在用户审译并授权后调用生成接口。
 ---
 
 # AI 角色打造设计师（ai-character-designer）
@@ -215,11 +214,13 @@ python <skill>/scripts/generate.py --card card.json \
 
 ### 第 5.6 步：配置接口直出图（用户确认后才执行）
 
-**只有用户明确确认提示词后**才运行出图。让用户提供 config.json + 环境变量（`OPENAI_API_KEY`）：
+先将草稿 prompts.json 的每个 prompts.<视图>.en 审译为完整英文，保留 zh 和 card。请用户核对实际译文。已审文件只读，不重新生成。再次起草请换目录或显式使用 --overwrite。出图需 Pillow。OpenAI 还需 requests、OPENAI_API_KEY，可显式传 --config（不自动读取工作目录配置）。
 ```bash
-python <skill>/scripts/generate.py --card card.json --generate --out ./out
+python <skill>/scripts/generate.py --prompts ./out/prompts.json --generate --provider openai --out ./out
+# 或选 RunningHub，配置 RUNNINGHUB_CLI 为受信任的 runninghub.py 路径及其所需凭据。只有此通道支持 --ref-image。
+# python <skill>/scripts/generate.py --prompts ./out/prompts.json --generate --provider runninghub --views portrait --out ./out
 ```
-脚本会在出图前再次打印提示词摘要并询问确认；确认后才调用 gpt-image-2 接口。
+只接受 y 或 yes。回车、EOF、拒绝、译稿不完整或任一生成失败均以非零码退出。--yes 仅限已获得该批次明确授权的自动化。失败后先核对服务端任务，避免重复扣费。
 
 **出图后**：把图对照 `prompts.md` 末尾的检查清单逐项核验——
 头身比是否对、肩宽是否离谱、三庭五眼是否成立、有没有蜡像感。检查不过就回改角色卡对应字段

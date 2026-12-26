@@ -29,13 +29,13 @@ ai-character-designer :: generate.py
   python generate.py --card card.json --views portrait,fullbody
 
   # 配置接口后直接出图（默认 RunningHub GPT Image 2 经济版；出图前会打印提示词摘要并确认）
-  python generate.py --card card.json --generate --out ./out
+  python generate.py --prompts ./out/prompts.json --generate --out ./out
 
   # 指定 OpenAI 通道出图（需 OPENAI_API_KEY）
-  python generate.py --card card.json --generate --provider openai --out ./out
+  python generate.py --prompts ./out/prompts.json --generate --provider openai --out ./out
 
   # 跳过出图前确认（自动化/CI 用）
-  python generate.py --card card.json --generate --yes --out ./out
+  python generate.py --prompts ./out/prompts.json --generate --yes --out ./out
 
 配置：当前目录或脚本目录下的 config.json（见 references/prompt_standards.md §3）。
 """
@@ -45,6 +45,8 @@ import sys
 import json
 import argparse
 import random
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -854,11 +856,13 @@ SIZE_KEY = {"portrait": "size_portrait", "fullbody": "size_fullbody", "threeview
 
 def load_config(explicit=None):
     candidates = []
+    # Do not send credentials to a base URL supplied by an unrelated working directory.
     if explicit:
+        if not Path(explicit).is_file():
+            raise FileNotFoundError(explicit)
         candidates.append(explicit)
-    candidates.append(os.path.join(os.getcwd(), "config.json"))
-    candidates.append(os.path.join(HERE, "..", "config.json"))
-    candidates.append(os.path.join(HERE, "config.json"))
+    else:
+        candidates.extend([os.path.join(HERE, "..", "config.json"), os.path.join(HERE, "config.json")])
     for p in candidates:
         if p and os.path.exists(p):
             with open(p, encoding="utf-8") as f:
@@ -892,7 +896,7 @@ def call_api(model_key, prompt_obj, view, out_dir, config):
     try:
         r = requests.post(url, headers=headers, json=body, timeout=120)
         if not r.ok:
-            print(f"  [接口错误] {model_key} {view}: HTTP {r.status_code} {r.text[:200]}")
+            print(f"  [接口错误] {model_key} {view}: HTTP {r.status_code}")
             return None
         data = r.json()
         item = (data.get("data") or [{}])[0]
@@ -903,28 +907,27 @@ def call_api(model_key, prompt_obj, view, out_dir, config):
             with open(fn, "wb") as f:
                 import base64
                 f.write(base64.b64decode(img_b64))
-            print(f"  [已出图] {fn}")
+            print("  [接口] 收到文件，待校验")
             return fn
         if img_url:
             fn = os.path.join(out_dir, f"{model_key}__{view}.png")
             with open(fn, "wb") as f:
-                f.write(requests.get(img_url, timeout=60).content)
-            print(f"  [已出图] {fn}")
+                response = requests.get(img_url, timeout=60)
+                response.raise_for_status()
+                f.write(response.content)
+            print("  [接口] 收到文件，待校验")
             return fn
-        print(f"  [无图返回] {model_key} {view}: {str(data)[:200]}")
+        print(f"  [无图返回] {model_key} {view}")
         return None
     except Exception as e:
-        print(f"  [调用异常] {model_key} {view}: {e}")
+        print(f"  [调用异常] {model_key} {view}: {type(e).__name__}")
         return None
 
 
 # ---------------------------------------------------------------------------
 # 5.5 RunningHub 出图（默认路径：GPT Image 2 经济版）
 # ---------------------------------------------------------------------------
-# 本机默认生图路径 = RunningHub + GPT Image 2 经济版（低价渠道）。
-# 复用 runninghub skill 的脚本（~/.workbuddy/skills/runninghub/scripts/runninghub.py），
-# 它自动从 ~/.openclaw/openclaw.json 注入 API key（前缀 0c36****）。
-RH_SCRIPT = os.path.expanduser(
+RH_SCRIPT = os.environ.get("RUNNINGHUB_CLI") or os.path.expanduser(
     "~/.workbuddy/skills/runninghub/scripts/runninghub.py")
 RH_ENDPOINT = "rhart-image-g-2/text-to-image"   # GPT Image 2 经济版，文生图低价渠道
 RH_ENDPOINT_I2I = "rhart-image-g-2/image-to-image"   # 同款图生图渠道：同角色换场/成套组照锁脸用
@@ -950,7 +953,7 @@ def call_runninghub(prompt_obj, view, out_dir, ref_image=None):
     ratio = RH_VIEW_RATIO.get(view, "2:3")
     res = RH_VIEW_RES.get(view, "2k")
     endpoint = RH_ENDPOINT_I2I if ref_image else RH_ENDPOINT
-    cmd = [sys.executable if os.name == "nt" else "python3", RH_SCRIPT,
+    cmd = [sys.executable, RH_SCRIPT,
            "--endpoint", endpoint,
            "--prompt", prompt_obj["en"],
            "--param", f"aspectRatio={ratio}",
@@ -959,24 +962,14 @@ def call_runninghub(prompt_obj, view, out_dir, ref_image=None):
     if ref_image:
         cmd += ["--image", ref_image]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
-        out = (r.stdout or "") + (r.stderr or "")
-        if r.returncode != 0:
-            print(f"  [RunningHub失败] {view}: {out[-300:]}")
-            return None
-        import re
-        m = re.search(r"OUTPUT_FILE:(\S+)", out)
-        if m and os.path.exists(m.group(1)):
-            print(f"  [已出图] {m.group(1)}")
-            m2 = re.search(r"COST:(\S+)", out)
-            if m2:
-                print(f"  [花费] {m2.group(1)}")
-            return m.group(1)
-        print(f"  [RunningHub无文件] {view}: {out[-200:]}")
-        return None
-    except Exception as e:
-        print(f"  [RunningHub异常] {view}: {e}")
-        return None
+        r = subprocess.run(cmd, capture_output=True, timeout=1300)
+        # Only the file at the requested, fresh destination belongs to this attempt.
+        if r.returncode == 0 and Path(fn).is_file():
+            return fn
+        print(f"  [RunningHub失败] {view} rc={r.returncode}")
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"  [RunningHub异常] {view}: {type(e).__name__}")
+    return None
 # ---------------------------------------------------------------------------
 VIEW_TITLE = {"portrait": "肖像", "fullbody": "全身", "threeview": "三视"}
 VIEW_TITLE_EN = {"portrait": "Portrait", "fullbody": "Full-body", "threeview": "Three-view"}
@@ -984,11 +977,14 @@ VIEW_TITLE_EN = {"portrait": "Portrait", "fullbody": "Full-body", "threeview": "
 
 def main():
     ap = argparse.ArgumentParser(description="AI 角色打造提示词生成器（gpt-image-2 标准，中英双语）")
-    ap.add_argument("--card", help="角色卡 JSON 路径（有则跳过交互向导）")
+    source = ap.add_mutually_exclusive_group()
+    source.add_argument("--card", help="角色卡 JSON，仅起草")
+    source.add_argument("--prompts", help="已审译的 prompts.json，按原文读取，不重渲染")
+    ap.add_argument("--overwrite", action="store_true", help="明确允许覆盖已有草稿")
     ap.add_argument("--auto", action="store_true",
                     help="自动模式：用户没想法，按基本信息推导骨皮形神（仍会先问基本信息）")
     ap.add_argument("--desc", help="自由描述（暂仅作备注，建议用 --card 或交互向导）")
-    ap.add_argument("--views", default="portrait,fullbody,threeview",
+    ap.add_argument("--views",
                     help="视图列表，逗号分隔：portrait,fullbody,threeview")
     ap.add_argument("--generate", action="store_true", help="配置接口后直接出图（默认 RunningHub GPT Image 2 经济版；出图前会再次确认）")
     ap.add_argument("--provider", choices=["runninghub", "openai"], default="runninghub",
@@ -1001,13 +997,37 @@ def main():
     ap.add_argument("--config", help="config.json 路径")
     args = ap.parse_args()
 
-    if args.card:
-        card = load_card(args.card)
+    if args.generate and not args.prompts:
+        ap.error("请先起草、审译并确认，再用 --prompts prompts.json --generate")
+    if (args.ref_image or args.yes) and not args.generate:
+        ap.error("--ref-image 和 --yes 仅适用于 --generate")
+    if args.ref_image and (args.provider != "runninghub" or not Path(args.ref_image).is_file()):
+        ap.error("参考图需存在且仅支持 RunningHub")
+    if args.prompts:
+        data = load_card(args.prompts)
+        card, results = data["card"], data["prompts"]
+        if not isinstance(results, dict):
+            ap.error("prompts 必须为视图字典")
     else:
-        card = interactive_wizard(auto_mode=args.auto)
-
-    views = [v.strip() for v in args.views.split(",") if v.strip()]
-    os.makedirs(args.out, exist_ok=True)
+        card = load_card(args.card) if args.card else interactive_wizard(auto_mode=args.auto)
+        results = {}
+    if not isinstance(card, dict):
+        ap.error("角色卡格式错误")
+    views = ([v.strip() for v in args.views.split(",")] if args.views is not None
+             else list(results if args.prompts else VIEW_TITLE))
+    if not views or len(set(views)) != len(views) or any(v not in VIEW_TITLE for v in views):
+        ap.error("视图为空、未知或重复")
+    dest = Path(args.out)
+    dest.mkdir(parents=True, exist_ok=True)
+    if args.prompts:
+        for view in views:
+            item = results.get(view)
+            if (not isinstance(item, dict) or
+                    any(not isinstance(item.get(k), str) or not item[k].strip() for k in ("zh", "en"))
+                    or has_cjk(item["en"])):
+                ap.error(f"{view} 缺少中英对照，或英文仍有未翻译文字")
+    elif not args.overwrite and any((dest / name).exists() for name in ("prompts.json", "prompts.md")):
+        ap.error("已有提示词，请换输出目录或明确使用 --overwrite")
 
     # 审核角色卡（比例/反蜡像），打印警告
     warns = validate_card(card)
@@ -1018,85 +1038,93 @@ def main():
     else:
         print("\n[审核] 角色卡比例与反蜡像规则检查通过 ✓")
 
-    results = {}
-    for view in views:
-        results[view] = render(card, view)   # {'zh':..., 'en':...}
+    if not args.prompts:
+        for view in views:
+            results[view] = render(card, view)   # {'zh':..., 'en':...}
 
-    # 写提示词（JSON + MD）：先中文（肖像/全身/三视），再英文
-    with open(os.path.join(args.out, "prompts.json"), "w", encoding="utf-8") as f:
-        json.dump({"card": card, "prompts": results,
-                   "checklist": checklist_section(card)}, f, ensure_ascii=False, indent=2)
+        # 写提示词（JSON + MD）：先中文（肖像/全身/三视），再英文
+        with open(os.path.join(args.out, "prompts.json"), "w", encoding="utf-8") as f:
+            json.dump({"card": card, "prompts": results,
+                       "checklist": checklist_section(card)}, f, ensure_ascii=False, indent=2)
 
-    md = [f"# 角色提示词 · {card.get('name','未命名')}（gpt-image-2）", "",
-          "## 角色定义卡", "```json",
-          json.dumps(card, ensure_ascii=False, indent=2), "```", ""]
+        md = [f"# 角色提示词 · {card.get('name','未命名')}（gpt-image-2）", "",
+              "## 角色定义卡", "```json",
+              json.dumps(card, ensure_ascii=False, indent=2), "```", ""]
 
-    # 中文块
-    md.append("## 中文提示词")
-    for view in views:
-        md.append(f"### {VIEW_TITLE.get(view, view)}")
-        md.append(results[view]["zh"])
-        md.append("")
-    # 英文块
-    md.append("## English Prompts")
-    for view in views:
-        md.append(f"### {VIEW_TITLE_EN.get(view, view)}")
-        if results[view].get("en_cjk"):
-            fields = "、".join(results[view].get("en_untranslated", [])) or "多处"
-            md.append(f"> ⚠️ 本段英文为词表自动降级，仍残留中文（未翻全字段：{fields}）。"
-                      f"**禁止直接用此英文出图**——需由 LLM 完整翻译润色后再调接口，"
-                      f"否则底模吃不到细节、退回默认底模脸。")
-        md.append(results[view]["en"])
-        md.append("")
+        # 中文块
+        md.append("## 中文提示词")
+        for view in views:
+            md.append(f"### {VIEW_TITLE.get(view, view)}")
+            md.append(results[view]["zh"])
+            md.append("")
+        # 英文块
+        md.append("## English Prompts")
+        for view in views:
+            md.append(f"### {VIEW_TITLE_EN.get(view, view)}")
+            if results[view].get("en_cjk"):
+                fields = "、".join(results[view].get("en_untranslated", [])) or "多处"
+                md.append(f"> ⚠️ 本段英文为词表自动降级，仍残留中文（未翻全字段：{fields}）。"
+                          f"**禁止直接用此英文出图**——需由 LLM 完整翻译润色后再调接口，"
+                          f"否则底模吃不到细节、退回默认底模脸。")
+            md.append(results[view]["en"])
+            md.append("")
 
-    md.append(checklist_section(card))
-    with open(os.path.join(args.out, "prompts.md"), "w", encoding="utf-8") as f:
-        f.write("\n".join(md))
+        md.append(checklist_section(card))
+        with open(os.path.join(args.out, "prompts.md"), "w", encoding="utf-8") as f:
+            f.write("\n".join(md))
 
-    print(f"\n[完成] 提示词已写出：{os.path.join(args.out,'prompts.md')} / prompts.json")
-    print(f"[完成] 出图检查清单已附在 prompts.md 末尾，出图后逐项核验。")
+        print(f"\n[完成] 提示词已写出：{os.path.join(args.out,'prompts.md')} / prompts.json")
+        print(f"[完成] 出图检查清单已附在 prompts.md 末尾，出图后逐项核验。")
 
     if args.generate:
-        config = load_config(args.config)
-        # 出图前必须确认：打印提示词摘要 + 询问
-        print("\n" + "=" * 60)
-        print(f"[出图前确认] 将按以下提示词调用 {args.provider} 通道（视图 × 中英）：")
+        try:
+            from PIL import Image
+        except ImportError:
+            ap.error("出图前请安装 Pillow 用于验证图像")
+        config = load_config(args.config) if args.provider == "openai" else None
+        if args.ref_image:
+            with Image.open(args.ref_image) as image:
+                image.load()
+        print(f"[出图前确认] {args.provider} 共 {len(views)} 张，可能计费；参考图 {args.ref_image or '无'}")
         for view in views:
             p = results[view]
             print(f"  · {VIEW_TITLE.get(view, view)} / {VIEW_TITLE_EN.get(view, view)}")
-            print(f"    中文：{p['zh'][:90]}{'…' if len(p['zh'])>90 else ''}")
+            print(f"    中文：{p['zh']}")
+            print(f"    英文：{p['en']}")
         print("=" * 60)
         if args.yes:
             ok = True
             print("[出图] --yes 已指定，跳过确认，开始出图。")
         else:
             try:
-                ans = input("\n确认无误，开始出图？(回车=确认 / 输入 n 取消) > ").strip().lower()
+                ans = input("开始出图？仅 y / yes 确认 > ").strip().lower()
             except EOFError:
                 ans = ""
-            ok = ans in ("", "y", "yes")
+            ok = ans in ("y", "yes")
         if not ok:
             print("[取消] 未开始出图。请先修改角色卡或提示词后重跑。")
-            return
-        print(f"[出图模式] 调用 {args.provider} 通道…")
+            return 2
         for view in views:
-            if results[view].get("en_cjk"):
-                fields = "、".join(results[view].get("en_untranslated", [])) or "多处"
-                print(f"  [拒绝出图] {view} 英文提示词含未翻译中文（{fields}），"
-                      f"请先由 LLM 完整翻译英文后再出图，避免底模吃不到细节导致 AI 感/底模脸。")
-                continue
-            if args.provider == "runninghub":
-                if args.ref_image:
-                    print(f"-> RunningHub GPT Image 2 经济版（图生图锁脸，参考 "
-                          f"{os.path.basename(args.ref_image)}）/ {view}")
+            with TemporaryDirectory(dir=dest) as tmp:
+                if args.provider == "runninghub":
+                    output = call_runninghub(results[view], view, tmp, args.ref_image)
                 else:
-                    print(f"-> RunningHub GPT Image 2 经济版 / {view}")
-                call_runninghub(results[view], view, args.out, args.ref_image)
-            else:
-                config = load_config(args.config)
-                print(f"-> gpt_image_2 / {view}")
-                call_api("gpt_image_2", results[view], view, args.out, config)
+                    output = call_api("gpt_image_2", results[view], view, tmp, config)
+                if not output:
+                    print(f"{view} 失败，停止后续请求，请核对已有任务")
+                    return 1
+                with Image.open(output, formats=["PNG"]) as image:
+                    image.verify()
+                with Image.open(output) as image:
+                    image.load()
+                path = Path(output)
+                path.replace(dest / path.name)
+                print(f"[验证完成] {dest / path.name}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, TypeError, EOFError, SyntaxError) as exc:
+        sys.exit(f"输入或生成结果无效 ({type(exc).__name__})")

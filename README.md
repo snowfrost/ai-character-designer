@@ -136,11 +136,13 @@ python scripts/generate.py --card card.json --views portrait,fullbody
 ### 7. 配置接口直出图（确认后才执行）
 
 提供 `config.json` + 环境变量 `OPENAI_API_KEY`：
-
+先将草稿 prompts.json 的每个 prompts.<视图>.en 审译为完整英文，保留 zh 和 card。请用户核对实际译文。已审文件只读，不重新生成。再次起草请换目录或显式使用 --overwrite。出图需 Pillow。OpenAI 还需 requests、OPENAI_API_KEY，可显式传 --config（不自动读取工作目录配置）。
 ```bash
-python scripts/generate.py --card card.json --generate --out ./out
+python scripts/generate.py --prompts ./out/prompts.json --generate --provider openai --out ./out
+# 或选 RunningHub，配置 RUNNINGHUB_CLI 为受信任的 runninghub.py 路径及其所需凭据。只有此通道支持 --ref-image。
+# python scripts/generate.py --prompts ./out/prompts.json --generate --provider runninghub --views portrait --out ./out
 ```
-
+只接受 y 或 yes。回车、EOF、拒绝、译稿不完整或任一生成失败均以非零码退出。--yes 仅限已获得该批次明确授权的自动化。失败后先核对服务端任务，避免重复扣费。
 脚本会先打印提示词摘要并询问确认；`--yes` 可跳过确认（自动化用）。出图后对照检查清单逐项核验，不过就回改角色卡重渲染。
 
 ### 8. 自动模式（用户没想法时）
