@@ -1104,22 +1104,26 @@ def main():
         if not ok:
             print("[取消] 未开始出图。请先修改角色卡或提示词后重跑。")
             return 2
-        for view in views:
-            with TemporaryDirectory(dir=dest) as tmp:
-                if args.provider == "runninghub":
-                    output = call_runninghub(results[view], view, tmp, args.ref_image)
-                else:
-                    output = call_api("gpt_image_2", results[view], view, tmp, config)
-                if not output:
-                    print(f"{view} 失败，停止后续请求，请核对已有任务")
-                    return 1
-                with Image.open(output, formats=["PNG"]) as image:
-                    image.verify()
-                with Image.open(output) as image:
-                    image.load()
-                path = Path(output)
-                path.replace(dest / path.name)
-                print(f"[验证完成] {dest / path.name}")
+        for completed, view in enumerate(views):
+            try:
+                with TemporaryDirectory(dir=dest) as tmp:
+                    if args.provider == "runninghub":
+                        output = call_runninghub(results[view], view, tmp, args.ref_image)
+                    else:
+                        output = call_api("gpt_image_2", results[view], view, tmp, config)
+                    if not output:
+                        print(f"{view} 失败，停止后续请求，请核对已有任务")
+                        return 3 if completed else 1
+                    with Image.open(output, formats=["PNG"]) as image:
+                        image.verify()
+                    with Image.open(output) as image:
+                        image.load()
+                    path = Path(output)
+                    path.replace(dest / path.name)
+                    print(f"[验证完成] {dest / path.name}")
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+                print(f"{view} 结果校验或保存失败 ({type(exc).__name__})，已完成 {completed}/{len(views)}，请核对原任务")
+                return 3 if completed else 1
     return 0
 
 

@@ -142,7 +142,7 @@ python scripts/generate.py --prompts ./out/prompts.json --generate --provider op
 # 或选 RunningHub，配置 RUNNINGHUB_CLI 为受信任的 runninghub.py 路径及其所需凭据。只有此通道支持 --ref-image。
 # python scripts/generate.py --prompts ./out/prompts.json --generate --provider runninghub --views portrait --out ./out
 ```
-只接受 y 或 yes。回车、EOF、拒绝、译稿不完整或任一生成失败均以非零码退出。--yes 仅限已获得该批次明确授权的自动化。失败后先核对服务端任务，避免重复扣费。
+只接受 y 或 yes。退出码 0 表示全部完成，2 表示取消（含回车或 EOF）或参数预检失败，1 表示尚无有效结果即失败，3 表示已有部分视图完成后失败。--yes 仅限已获得该批次明确授权的自动化。失败后先核对服务端任务，避免重复扣费。
 脚本会先打印提示词摘要并询问确认；`--yes` 可跳过确认（自动化用）。出图后对照检查清单逐项核验，不过就回改角色卡重渲染。
 
 ### 8. 自动模式（用户没想法时）

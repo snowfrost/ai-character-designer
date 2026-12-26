@@ -36,6 +36,7 @@ Image.new('RGB',(8,8)).save(sys.argv[sys.argv.index('-o')+1])
                             "--out", ".", *args], input=answer, capture_output=True, cwd=self.path,
                            env={**os.environ, "RUNNINGHUB_CLI": str(self.cli)}, encoding="utf-8")
         self.assertEqual(p.returncode == 0, ok, p.stderr + p.stdout)
+        return p.returncode
 
     def test_closed(self):
         for answer in ("", "\n", "n\n", "maybe\n"):
@@ -46,6 +47,17 @@ Image.new('RGB',(8,8)).save(sys.argv[sys.argv.index('-o')+1])
                      self.cmd + ["--views", "unknown"], self.cmd + ["--views", "portrait,portrait"]):
             self.call(*args, ok=False)
         self.assertFalse((self.path/"sent").exists())
+
+    def test_partial_result(self):
+        self.data["prompts"]["fullbody"]["en"] = "Fail this view"
+        self.file.write_text(json.dumps(self.data), encoding="utf-8")
+        original = self.cli.read_text()
+        self.cli.write_text(original.replace("Image.new", "if 'Fail this view' in sys.argv: raise SystemExit(1)\nImage.new"))
+        cmd = ["--prompts", self.file, "--generate", "--yes", "--views"]
+        self.assertEqual(self.call(*cmd, "fullbody", ok=False), 1)
+        self.assertEqual(self.call(*cmd, "portrait,fullbody", ok=False), 3)
+        self.assertTrue((self.path/"runninghub__portrait.png").exists())
+        self.assertFalse((self.path/"runninghub__fullbody.png").exists())
 
     def test_read_only(self):
         before = self.file.read_bytes()
